@@ -24,6 +24,7 @@ from app.models.enums import (
     LineItemSource,
     ServiceKind,
 )
+from app.models.identity import User
 from app.models.ops import InventoryItem, Invoice, InvoiceLineItem, Payment
 from app.schemas.ops import InvoiceIn, PaymentIn
 from app.services import paging
@@ -185,6 +186,24 @@ async def get_invoice(session: AsyncSession, tenant_id: uuid.UUID, invoice_id: u
     if row is None:
         raise NotFound("No such invoice.")
     return row
+
+
+async def doctor_for(session: AsyncSession, tenant_id: uuid.UUID, invoice: Invoice) -> User | None:
+    """The clinician of the visit this invoice bills, or None for a walk-in or
+    counter bill that is tied to no visit."""
+    if invoice.encounter_id is None:
+        return None
+    return (
+        await session.execute(
+            select(User)
+            .join(Encounter, Encounter.doctor_id == User.id)
+            .where(
+                Encounter.id == invoice.encounter_id,
+                Encounter.tenant_id == tenant_id,
+                User.tenant_id == tenant_id,
+            )
+        )
+    ).scalar_one_or_none()
 
 
 async def create_invoice(

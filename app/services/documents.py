@@ -30,6 +30,7 @@ from reportlab.platypus import (
 
 from app.core.brand import FULL_NAME
 from app.models.enums import InvoiceStatus
+from app.models.identity import User
 from app.models.ops import Invoice
 from app.models.tenancy import TenantConfig
 from app.schemas.common import local_now
@@ -193,10 +194,12 @@ def build_invoice_pdf(
     config: TenantConfig | None,
     currency: str,
     logo: bytes | None = None,
+    doctor: User | None = None,
 ) -> bytes:
     """One invoice, as the patient is handed it: the clinic's own coloured band across
     the top, who it is billed to and when, the lines, and a totals box that ends in
-    what is still owed."""
+    what is still owed. `doctor` is the clinician of the visit it bills, if it
+    bills one; with none, no doctor line is printed."""
     buf = io.BytesIO()
     doc = document(buf, title=f"Invoice {invoice.number}", author=clinic)
     theme = theme_for(config)
@@ -216,6 +219,8 @@ def build_invoice_pdf(
         ),
         Paragraph(f"Counter: {counter}", _BODY_SM),
     ]
+    if doctor is not None and (doctor.name or "").strip():
+        billed_to.append(Paragraph(f"Doctor: <b>{_esc(doctor.name.strip())}</b>", _BODY_SM))
     details = [
         Paragraph(f"Issued: <b>{invoice.issued_at.strftime('%d %b %Y')}</b>", _BODY_SM),
         Paragraph(f"Due: <b>{invoice.due_at.strftime('%d %b %Y')}</b>", _BODY_SM),

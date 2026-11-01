@@ -410,3 +410,29 @@ async def test_the_console_transport_keeps_a_sensitive_body_out_of_the_info_log(
     info = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.INFO)
     assert "Asha Rao" not in info
     assert "patient@example.com" not in info
+
+
+async def test_the_emailed_invoice_names_the_doctor_of_the_visit(northgate, outbox):
+    import io
+
+    from pypdf import PdfReader
+
+    doctor = (await northgate.get("/v1/users/doctors")).json()[0]
+    patient = await _patient(northgate, email="doc.mail@example.com")
+    visit = (await northgate.post("/v1/encounters", json={
+        "patient_id": patient["id"], "doctor_id": doctor["id"],
+        "chief_complaint": "Check", "diagnosis": "Fine", "sign": True,
+    })).json()
+    created = await northgate.post("/v1/billing/invoices", json={
+        "patient_id": patient["id"], "encounter_id": visit["id"], "issue": True,
+        "line_items": [{"description": "Consultation", "source": "manual", "qty": 1, "unit_price": 750}],
+    })
+    assert created.status_code == 201, created.text
+
+    assert (await _send(northgate, created.json())).status_code == 200
+
+    pdf = next(
+        p for p in outbox[0].as_message().iter_attachments() if p.get_content_type() == "application/pdf"
+    )
+    text = "\n".join(pg.extract_text() or "" for pg in PdfReader(io.BytesIO(pdf.get_content())).pages)
+    assert f"Doctor: {doctor['name']}" in text

@@ -181,3 +181,42 @@ async def test_a_void_invoice_does_not_headline_a_balance_due(northgate):
     assert "balance due" not in text, "a void invoice owes nothing; it must not headline a balance"
     assert "not payable" in text
     assert "void" in text
+
+
+# --- the treating doctor on the invoice -------------------------------------------------------
+
+
+async def _visit_invoice(signed, *, with_visit: bool) -> tuple[dict, dict]:
+    """A new patient's invoice, raised against a signed visit (or against none),
+    and the doctor who saw them."""
+    doctor = (await signed.get("/v1/users/doctors")).json()[0]
+    patient = (await signed.post("/v1/patients", json={
+        "full_name": "Invoice Visit Patient", "dob": "1990-02-03", "sex": "female",
+    })).json()
+    body = {
+        "patient_id": patient["id"], "issue": True,
+        "line_items": [{"description": "Consultation", "source": "manual", "qty": 1, "unit_price": 500}],
+    }
+    if with_visit:
+        visit = (await signed.post("/v1/encounters", json={
+            "patient_id": patient["id"], "doctor_id": doctor["id"],
+            "chief_complaint": "Check", "diagnosis": "Fine", "sign": True,
+        })).json()
+        body["encounter_id"] = visit["id"]
+    created = await signed.post("/v1/billing/invoices", json=body)
+    assert created.status_code == 201, created.text
+    return created.json(), doctor
+
+
+async def test_the_invoice_names_the_doctor_of_the_visit_it_bills(northgate):
+    invoice, doctor = await _visit_invoice(northgate, with_visit=True)
+
+    text = await _invoice_text(northgate, invoice)
+
+    assert f"Doctor: {doctor['name']}" in text
+
+
+async def test_an_invoice_with_no_visit_prints_no_doctor_line(northgate):
+    invoice, _ = await _visit_invoice(northgate, with_visit=False)
+
+    assert "Doctor:" not in await _invoice_text(northgate, invoice)

@@ -685,6 +685,7 @@ async def invoice_pdf(
         config=ctx.config,
         currency=ctx.config.currency.value if ctx.config.currency else "",
         logo=await tenant_service.logo_for(ctx.session, ctx.tenant_id),
+        doctor=await billing_service.doctor_for(ctx.session, ctx.tenant_id, invoice),
     )
     return Response(
         content=content,
@@ -733,6 +734,7 @@ async def email_invoice(
     logo = await tenant_service.logo_for(ctx.session, ctx.tenant_id)
     pdf = build_invoice_pdf(
         invoice, totals, clinic=ctx.tenant.name, config=ctx.config, currency=currency, logo=logo,
+        doctor=await billing_service.doctor_for(ctx.session, ctx.tenant_id, invoice),
     )
     status_, to, detail = await invoice_email.send(
         ctx.session, invoice=invoice, totals=totals, pdf=pdf, to=to,
