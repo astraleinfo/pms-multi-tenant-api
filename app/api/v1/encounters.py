@@ -115,7 +115,7 @@ async def update_encounter(
     ctx: TenantContext = Depends(require_permission(Permission.ENCOUNTER_WRITE)),
 ) -> EncounterOut:
     encounter = await encounter_service.update_encounter(
-        ctx.session, ctx.tenant, parse_uuid(encounter_id, what="consultation"), payload
+        ctx.session, ctx.tenant, parse_uuid(encounter_id, what="consultation"), payload, today=ctx.today
     )
     await audit.record(
         ctx.session, action="encounter.update", tenant_id=ctx.tenant_id, actor_kind=ctx.actor_kind,

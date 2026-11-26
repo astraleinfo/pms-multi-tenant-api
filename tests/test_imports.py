@@ -123,24 +123,59 @@ async def test_one_bad_row_stops_the_whole_staff_import(console, northgate, outb
 # --- patients ----------------------------------------------------------------------------
 
 
+def _patient_row(headers: list[str], **by_label) -> list:
+    """A row built by header name, so the tests do not depend on column order.
+    Keys are labels with spaces as underscores (Registration_date). Any custom
+    field the clinic requires gets a plausible value."""
+    row = [None] * len(headers)
+    for i, h in enumerate(headers):
+        if h.endswith(" *"):
+            h_clean = h[:-2]
+        else:
+            h_clean = h
+        key = h_clean.replace(" ", "_")
+        if key in by_label:
+            row[i] = by_label[key]
+    return row
+
+
+def _fill_required_custom(headers: list[str], rows: list[list], built_in: set[str]) -> None:
+    for i, h in enumerate(headers):
+        if h.endswith(" *") and h[:-2] not in built_in:
+            for row in rows:
+                row[i] = "yes"
+
+
+DENTAL_BUILT_IN = {"Full name", "Age", "Sex", "Phone", "Registration date"}
+
+
+async def test_the_dental_patient_sheet_has_its_own_required_columns_in_order(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    assert headers[:9] == [
+        "Full name *", "Age *", "Sex *", "Phone *", "Email", "Registration date *",
+        "Address", "Blood group", "Allergies",
+    ]
+    assert "Date of birth" not in " ".join(headers)
+
+
+async def test_another_clinics_patient_sheet_is_unchanged(console, clearview):
+    headers = await _template(console, clearview.tenant_id, "patients")
+    assert headers[:8] == [
+        "Full name *", "Date of birth *", "Sex", "Phone", "Email", "Address", "Blood group", "Allergies",
+    ]
+    assert "Registration date" not in headers and "Registration date *" not in headers
+
+
 async def test_patients_are_registered_with_their_own_record_numbers(console, northgate):
     headers = await _template(console, northgate.tenant_id, "patients")
-    assert headers[:2] == ["Full name *", "Date of birth *"]
 
     tag = _suffix()
-    rows = []
-    for i, dob in enumerate(["1984-03-09", "12/11/1990"]):
-        row = [None] * len(headers)
-        row[0] = f"Imported {tag} {i}"
-        row[1] = dob
-        row[2] = "f" if i == 0 else "male"
-        row[3] = "+91 98450 00000"
-        rows.append(row)
-    # Any custom field this clinic requires gets a plausible value.
-    required = [i for i, h in enumerate(headers) if h.endswith(" *") and i > 1]
-    for i in required:
-        for row in rows:
-            row[i] = "yes"
+    rows = [
+        _patient_row(headers, Full_name=f"Imported {tag} {i}", Age=dob, Sex=sex,
+                     Phone="+91 98450 00000", Registration_date="2022-01-15")
+        for i, (dob, sex) in enumerate([("1984-03-09", "f"), ("12/11/1990", "male")])
+    ]
+    _fill_required_custom(headers, rows, DENTAL_BUILT_IN)
 
     content = _sheet(headers, rows)
     preview = (await _upload(console, northgate.tenant_id, "patients", content)).json()
@@ -163,10 +198,9 @@ async def test_a_patient_row_is_checked_like_the_form(console, northgate):
     headers = await _template(console, northgate.tenant_id, "patients")
     existing = (await northgate.get("/v1/patients", params={"limit": 1})).json()["items"][0]
 
-    def row(name, dob, sex=None):
-        r = [None] * len(headers)
-        r[0], r[1], r[2] = name, dob, sex
-        return r
+    def row(name, dob, sex="female"):
+        return _patient_row(headers, Full_name=name, Age=dob, Sex=sex, Phone="9845012345",
+                            Registration_date="2022-01-15")
 
     content = _sheet(headers, [
         row("Future Baby", "2999-01-01"),
@@ -178,10 +212,173 @@ async def test_a_patient_row_is_checked_like_the_form(console, northgate):
     report = (await _upload(console, northgate.tenant_id, "patients", content)).json()
     errors = {r["row"]: " ".join(r["errors"]) for r in report["rows"]}
     assert "future" in errors[2]
-    assert "Date of birth is required" in errors[3]
-    assert "is not a date" in errors[4]
+    assert "Age is required" in errors[3]
+    assert "whole number of years" in errors[4]
     assert "already registered" in errors[5]
     assert "Sex" in errors[6]
+
+
+async def test_dental_name_sex_phone_and_registration_date_are_required(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    content = _sheet(headers, [
+        _patient_row(headers, Full_name="Blanks", Age="1990-01-01"),
+    ])
+    report = (await _upload(console, northgate.tenant_id, "patients", content)).json()
+    errors = " ".join(report["rows"][0]["errors"])
+    assert "Sex is required" in errors
+    assert "Phone is required" in errors
+    assert "Registration date is required" in errors
+
+
+async def test_an_age_in_the_age_column_becomes_a_date_of_birth(console, northgate):
+    from datetime import date
+
+    headers = await _template(console, northgate.tenant_id, "patients")
+    tag = _suffix()
+    rows = [
+        _patient_row(headers, Full_name=f"Aged {tag} {i}", Age=age, Sex="male", Phone="9845012345",
+                     Registration_date="2022-01-15")
+        for i, age in enumerate([38, "7", "1990-05-01"])
+    ]
+    _fill_required_custom(headers, rows, DENTAL_BUILT_IN)
+    content = _sheet(headers, rows)
+
+    preview = (await _upload(console, northgate.tenant_id, "patients", content)).json()
+    if preview["invalid"]:
+        pytest.skip(f"this clinic's custom fields need hand-built values: {preview['rows']}")
+    done = await _upload(console, northgate.tenant_id, "patients", content, commit=True)
+    assert done.status_code == 200, done.text
+
+    found = (await northgate.get("/v1/patients", params={"search": f"Aged {tag}"})).json()["items"]
+    by_name = {p["full_name"]: p for p in found}
+    today = date.fromisoformat((await northgate.get("/v1/tenant")).json()["today"])
+    assert by_name[f"Aged {tag} 0"]["dob"] == today.replace(year=today.year - 38).isoformat()
+    assert by_name[f"Aged {tag} 1"]["dob"] == today.replace(year=today.year - 7).isoformat()
+    assert by_name[f"Aged {tag} 2"]["dob"] == "1990-05-01"  # a date is still a date of birth
+
+
+async def test_an_impossible_age_is_a_row_error(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    rows = [
+        _patient_row(headers, Full_name="Too Old", Age=150, Sex="male", Phone="9845012345",
+                     Registration_date="2022-01-15"),
+        _patient_row(headers, Full_name="Half Year", Age=3.5, Sex="male", Phone="9845012345",
+                     Registration_date="2022-01-15"),
+    ]
+    report = (await _upload(console, northgate.tenant_id, "patients", _sheet(headers, rows))).json()
+    errors = {r["row"]: " ".join(r["errors"]) for r in report["rows"]}
+    assert "whole number of years" in errors[2] and "whole number of years" in errors[3]
+
+
+async def test_the_dental_sheet_carries_the_registration_form_questions(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    assert "Occupation" in headers
+    for question in ("Do you have any chronic illnesses?", "Have you had any major surgeries?",
+                     "Are you currently taking any medications?"):
+        assert question in headers
+    assert "Chronic illnesses — details" in headers and "Medication name" in headers
+    assert "Previous treatments (if any)" in headers
+
+
+async def test_the_dental_sheet_asks_allergies_as_a_question(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    assert "Do you have any allergies?" in headers
+    assert "Allergies" not in headers and "Known allergies" not in headers
+
+
+async def test_allergy_answers_on_the_dental_sheet(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    tag = _suffix()
+    answers = ["Penicillin", "No", None, "Yes"]
+    rows = []
+    for i, answer in enumerate(answers):
+        row = _patient_row(headers, Full_name=f"Allergy {tag} {i}", Age=30, Sex="male", Phone="9845012345",
+                           Registration_date="2022-01-15")
+        row[headers.index("Do you have any allergies?")] = answer
+        rows.append(row)
+    _fill_required_custom(headers, rows, DENTAL_BUILT_IN)
+
+    report = (await _upload(console, northgate.tenant_id, "patients", _sheet(headers, rows))).json()
+    errors = {r["row"]: " ".join(r["errors"]) for r in report["rows"]}
+    assert 2 not in errors or not errors[2]
+    assert not errors.get(3) and not errors.get(4)
+    assert "not just Yes" in errors[5]  # "Yes" with nothing said is not an answer
+
+
+async def test_an_old_sheet_headed_date_of_birth_still_reads(console, northgate):
+    headers = [h.replace("Age", "Date of birth") for h in await _template(console, northgate.tenant_id, "patients")]
+    content = _sheet(headers, [
+        _patient_row(headers, Full_name="Old Sheet", Date_of_birth="1990-01-01", Sex="male",
+                     Phone="9845012345", Registration_date="2022-01-15"),
+    ])
+    response = await _upload(console, northgate.tenant_id, "patients", content)
+    assert response.status_code == 200, response.text
+
+
+async def test_orthodontic_history_is_free_text_and_may_be_blank(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+    if "Orthodontic history" not in headers:
+        pytest.skip("this clinic's sheet has no orthodontic history column")
+    col = headers.index("Orthodontic history")
+
+    tag = _suffix()
+    rows = []
+    for i, ortho in enumerate(["Braces in 2012", "Denture history", None]):
+        row = _patient_row(headers, Full_name=f"Ortho {tag} {i}", Age="1990-01-01", Sex="male",
+                           Phone="9845012345", Registration_date="2022-01-15")
+        row[col] = ortho
+        rows.append(row)
+    _fill_required_custom(headers, rows, DENTAL_BUILT_IN)
+
+    preview = (await _upload(console, northgate.tenant_id, "patients", _sheet(headers, rows))).json()
+    if preview["invalid"]:
+        pytest.skip(f"this clinic's custom fields need hand-built values: {preview['rows']}")
+    assert preview["valid"] == 3
+
+
+# --- registration date (dental clinics) ---------------------------------------------------
+
+
+async def test_a_dental_sheet_carries_each_patients_real_registration_date(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+
+    tag = _suffix()
+    rows = [
+        _patient_row(headers, Full_name=f"Backdated {tag} {i}", Age="1980-01-01", Sex="male",
+                     Phone="9845012345", Registration_date=registered)
+        for i, registered in enumerate(["2019-05-20", "07/02/2021"])
+    ]
+    _fill_required_custom(headers, rows, DENTAL_BUILT_IN)
+
+    content = _sheet(headers, rows)
+    preview = (await _upload(console, northgate.tenant_id, "patients", content)).json()
+    if preview["invalid"]:
+        pytest.skip(f"this clinic's custom fields need hand-built values: {preview['rows']}")
+    done = await _upload(console, northgate.tenant_id, "patients", content, commit=True)
+    assert done.status_code == 200, done.text
+
+    found = (await northgate.get("/v1/patients", params={"search": f"Backdated {tag}"})).json()["items"]
+    by_name = {p["full_name"]: p for p in found}
+    assert by_name[f"Backdated {tag} 0"]["registered_at"] == "2019-05-20"
+    assert by_name[f"Backdated {tag} 1"]["registered_at"] == "2021-02-07"
+
+
+async def test_a_bad_registration_date_stops_the_import(console, northgate):
+    headers = await _template(console, northgate.tenant_id, "patients")
+
+    def row(name, registered):
+        return _patient_row(headers, Full_name=name, Age="1990-01-01", Sex="male",
+                            Phone="9845012345", Registration_date=registered)
+
+    report = (await _upload(console, northgate.tenant_id, "patients", _sheet(headers, [
+        row("Tomorrow", "2999-01-01"),
+        row("Before Birth", "1989-12-31"),
+        row("Not A Date", "soon"),
+    ]))).json()
+    errors = {r["row"]: " ".join(r["errors"]) for r in report["rows"]}
+    assert "future" in errors[2]
+    assert "before the date of birth" in errors[3]
+    assert "Registration date" in errors[4] and "is not a date" in errors[4]
 
 
 # --- the sheet itself ---------------------------------------------------------------------

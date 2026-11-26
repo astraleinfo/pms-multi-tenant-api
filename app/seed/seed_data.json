@@ -3156,18 +3156,140 @@
    "entity": "patient",
    "field_key": "ortho_history",
    "label": "Orthodontic history",
-   "type": "select",
+   "type": "text",
    "required": false,
    "order": 130,
-   "options": [
-    "None",
-    "Braces — completed",
-    "Braces — in treatment",
-    "Aligners",
-    "Retainer only"
-   ],
    "span": 2,
    "group": "Dental history"
+  },
+  {
+   "id": "fd-23",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "occupation",
+   "label": "Occupation",
+   "type": "text",
+   "required": false,
+   "order": 85,
+   "span": 1,
+   "group": "Patient information"
+  },
+  {
+   "id": "fd-24",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "chronic_illness",
+   "label": "Do you have any chronic illnesses?",
+   "type": "boolean",
+   "required": false,
+   "order": 100,
+   "span": 2,
+   "group": "Medical history"
+  },
+  {
+   "id": "fd-25",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "chronic_illness_details",
+   "label": "Chronic illnesses — details",
+   "type": "text",
+   "required": false,
+   "order": 101,
+   "help": "If yes, please specify",
+   "span": 2,
+   "group": "Medical history"
+  },
+  {
+   "id": "fd-26",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "major_surgeries",
+   "label": "Have you had any major surgeries?",
+   "type": "boolean",
+   "required": false,
+   "order": 102,
+   "span": 2,
+   "group": "Medical history"
+  },
+  {
+   "id": "fd-27",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "major_surgeries_details",
+   "label": "Major surgeries — details",
+   "type": "text",
+   "required": false,
+   "order": 103,
+   "help": "If yes, please specify",
+   "span": 2,
+   "group": "Medical history"
+  },
+  {
+   "id": "fd-28",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "medications",
+   "label": "Are you currently taking any medications?",
+   "type": "boolean",
+   "required": false,
+   "order": 104,
+   "span": 2,
+   "group": "Medical history"
+  },
+  {
+   "id": "fd-29",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "medications_details",
+   "label": "Medication name",
+   "type": "text",
+   "required": false,
+   "order": 105,
+   "help": "Medication name",
+   "span": 2,
+   "group": "Medical history"
+  },
+  {
+   "id": "fd-96",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "previous_treatments",
+   "label": "Previous treatments (if any)",
+   "type": "text",
+   "required": false,
+   "order": 106,
+   "span": 2,
+   "group": "Dental history"
+  },
+  {
+   "id": "fd-97",
+   "scope": "clinical_type",
+   "clinical_type": "dental",
+   "tenant_id": null,
+   "entity": "patient",
+   "field_key": "allergies",
+   "label": "Do you have any allergies?",
+   "type": "text",
+   "required": false,
+   "order": 80,
+   "span": 2,
+   "group": "Medical history"
   },
   {
    "id": "fd-30",
@@ -3538,6 +3660,22 @@
    "code": "CULT",
    "name": "Swab — culture and sensitivity",
    "panel": "Microbiology"
+  },
+  {
+   "code": "BS",
+   "name": "Blood sugar",
+   "panel": "Haematology",
+   "clinical_types": [
+    "dental"
+   ]
+  },
+  {
+   "code": "BIOPSY",
+   "name": "Biopsy",
+   "panel": "Microbiology",
+   "clinical_types": [
+    "dental"
+   ]
   },
   {
    "code": "OPG",

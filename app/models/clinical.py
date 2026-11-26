@@ -28,6 +28,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -147,6 +148,50 @@ class PatientNote(Base, TenantScoped, TimestampMixin):
     )
 
 
+class ComplaintOption(Base, TenantScoped, TimestampMixin):
+    """A chief complaint this clinic has added to its own pick-list.
+
+    The starting list for a clinical type lives in code
+    (`app.services.complaints`); this table holds only what a clinician typed
+    and added, per clinic, so one clinic's wording never appears in another's
+    list. A complaint is still stored on the encounter as plain text — this is
+    only what the picker offers — so removing an option here never changes a
+    past record.
+    """
+
+    __tablename__ = "complaint_options"
+    __extra_table_args__ = (
+        # one spelling per clinic, however it is capitalised
+        Index("uq_complaint_options_label", "tenant_id", text("lower(label)"), unique=True),
+        CheckConstraint("length(btrim(label)) > 0", name="ck_complaint_option_label"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    label: Mapped[str] = mapped_column(String(200), nullable=False)
+
+
+class AnalyteOption(Base, TenantScoped, TimestampMixin):
+    """An analyte this clinic's lab has added to its own result-entry list.
+
+    The starting list for a clinical type is code (`app.services.analytes`); this
+    holds only what a technician typed and added, per clinic, with the unit and
+    reference range they had on the row at the time so the next one is filled in.
+    A result is still stored on the lab order as plain text — this is only what the
+    picker offers — so removing an option never changes a recorded result.
+    """
+
+    __tablename__ = "analyte_options"
+    __extra_table_args__ = (
+        Index("uq_analyte_options_label", "tenant_id", text("lower(label)"), unique=True),
+        CheckConstraint("length(btrim(label)) > 0", name="ck_analyte_option_label"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    unit: Mapped[str] = mapped_column(String(40), nullable=False, default="", server_default="")
+    reference: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")
+
+
 class FollowUpCall(Base, TenantScoped, TimestampMixin):
     """One call to a patient about an upcoming appointment, and what came of it.
 
@@ -243,6 +288,8 @@ class Encounter(Base, TenantScoped, TimestampMixin):
     chief_complaint: Mapped[str] = mapped_column(Text, nullable=False, default="")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     diagnosis: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    #: what was done at the visit (dental clinics' form asks for it; blank elsewhere)
+    treatment: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     follow_up_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     clinical_ext: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     status: Mapped[EncounterStatus] = mapped_column(
@@ -368,6 +415,46 @@ class LabOrder(Base, TenantScoped, TimestampMixin):
     patient: Mapped[Patient] = relationship("Patient", lazy="selectin", foreign_keys=[patient_id])
 
     __mapper_args__ = {"confirm_deleted_rows": False}
+
+
+class PatientReportFile(Base, TenantScoped, TimestampMixin):
+    """A report the patient brought from outside the clinic — a blood test done at
+    another lab — filed against them so the doctor can read it at the visit.
+
+    It is a document and nothing more: the system does not read it, and its numbers
+    are not results. A result is only what this clinic's own lab has verified, so an
+    outside report never changes whether an analyte is flagged; it is there to be
+    looked at when the treatment is decided. `analyte` names the flagged result it
+    was brought for, or is empty for a report that answers none in particular.
+
+    Held like a lab attachment: the bytes in `data`, or in S3 under `storage_key`
+    (`app/services/storage.py`), one of the two always set. `data` is deferred, so
+    listing a patient's reports never drags the files across the wire.
+    """
+
+    __tablename__ = "patient_report_files"
+    __extra_table_args__ = (
+        Index("ix_patient_report_files_patient", "tenant_id", "patient_id", "uploaded_at"),
+        CheckConstraint("size_bytes > 0", name="ck_patient_report_size"),
+        CheckConstraint("data IS NOT NULL OR storage_key IS NOT NULL", name="ck_patient_report_stored"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    patient_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("patients.id", ondelete="CASCADE"), nullable=False
+    )
+    analyte: Mapped[str] = mapped_column(String(120), nullable=False, default="", server_default="")
+    filename: Mapped[str] = mapped_column(String(200), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(120), nullable=False, default="application/octet-stream")
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    data: Mapped[bytes | None] = deferred(mapped_column(LargeBinary, nullable=True))
+    storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
 
 class LabAttachment(Base, TenantScoped, TimestampMixin):

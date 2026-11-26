@@ -251,6 +251,20 @@ async def test_the_examination_prints_the_clinics_own_fields_and_the_structured_
     assert "Scaling" in text
 
 
+async def test_the_treatment_prints_under_its_own_heading_and_only_when_given(northgate):
+    with_treatment = await _consultation(
+        northgate,
+        encounter={"diagnosis": "Pulpitis", "treatment": "Scaling and polishing.\nComposite filling on 16."},
+    )
+    text = " ".join((await _printed(northgate, with_treatment)).split())
+    assert "Treatment" in text
+    assert "Scaling and polishing. Composite filling on 16." in text
+    assert text.index("Pulpitis") < text.index("Scaling and polishing")  # after the diagnosis
+
+    without = await _consultation(northgate, encounter={"diagnosis": "Pulpitis"})
+    assert "Treatment" not in " ".join((await _printed(northgate, without)).split())
+
+
 async def test_the_tooth_chart_prints_each_state_by_its_name_including_mobility_and_fracture(northgate):
     visit = await _consultation(
         northgate,
@@ -266,6 +280,21 @@ async def test_the_tooth_chart_prints_each_state_by_its_name_including_mobility_
     assert "36 Fracture" in text
     assert "46 For extraction" in text
     assert "11 a-state-from-the-future" in text, "a value the clinic's build has no name for prints as stored"
+
+
+async def test_a_childs_teeth_print_on_their_own_chart_line_and_none_are_dropped(northgate):
+    visit = await _consultation(
+        northgate,
+        encounter={"clinical_ext": {"tooth_chart": {
+            "84": "caries", "55": "filling", "16": "crown", "30": "watch",
+        }}},
+    )
+
+    text = " ".join((await _printed(northgate, visit)).split())
+
+    assert "Tooth chart (Child)" in text and "55 Filled, 84 Decay" in text
+    assert "Tooth chart (Adult)" in text and "16 Crowned" in text
+    assert "30 Watch" in text, "a number on neither chart is still printed"
 
 
 async def test_nothing_optional_prints_as_an_empty_label(northgate):
@@ -404,3 +433,30 @@ async def test_a_blood_pressure_typed_with_its_unit_is_not_given_a_second_one(no
 
     assert "BP 120/80 mmHg" in text
     assert "mmHg mmHg" not in text
+
+
+# --- the patient record: medical history ---------------------------------------------
+
+
+async def test_the_patient_record_prints_the_medical_history_as_questions_and_answers(northgate):
+    made = (await northgate.post("/v1/patients", json={
+        "full_name": "Record History Patient", "dob": "1985-02-03", "sex": "male", "phone": "9770090066",
+        "allergies": "Penicillin",
+        "clinical_ext": {
+            "chronic_illness": True, "chronic_illness_details": "Type 2 diabetes",
+            "major_surgeries": False, "medications": True, "medications_details": "Metformin 500 mg",
+        },
+    })).json()
+
+    response = await northgate.get(f"/v1/patients/{made['id']}/record.pdf")
+    assert response.status_code == 200, response.text
+    text = " ".join(_text(response.content).split())
+
+    assert "MEDICAL HISTORY" in text.upper()
+    assert "Do you have any chronic illnesses?" in text and "Yes — Type 2 diabetes" in text
+    assert "Have you had any major surgeries?" in text
+    assert "Are you currently taking any medications?" in text and "Yes — Metformin 500 mg" in text
+    assert "Do you have any allergies?" in text and "Yes — Penicillin" in text
+    # printed once, in its section — not again as loose cells in the details grid
+    assert text.count("Chronic illnesses — details") == 0
+    assert text.count("Metformin 500 mg") == 1

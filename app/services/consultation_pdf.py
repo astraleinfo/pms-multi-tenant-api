@@ -139,7 +139,22 @@ def _vitals_line(ext: dict, labels: Mapping[str, str]) -> str:
 _TOOTH_STATE_LABELS = {
     "healthy": "Sound", "watch": "Watch", "caries": "Decay", "filling": "Filled", "crown": "Crowned",
     "extract": "For extraction", "mobility": "Mobility", "fracture": "Fracture",
+    "rct": "RCT", "root_stump": "Root stump", "missing": "Missing",
 }
+
+
+# FDI numbers on each chart; adult 11-48, child 51-85. They never overlap, so a number
+# says which chart it was recorded on. Mirrors DENTITIONS in the web app's tooth-states.ts.
+_ADULT_TEETH = {f"{q}{n}" for q in (1, 2, 3, 4) for n in range(1, 9)}
+_CHILD_TEETH = {f"{q}{n}" for q in (5, 6, 7, 8) for n in range(1, 6)}
+
+
+def _chart_of(tooth: str) -> str:
+    if tooth in _ADULT_TEETH:
+        return "Adult"
+    if tooth in _CHILD_TEETH:
+        return "Child"
+    return "Other"
 
 
 def _structured_lines(ext: dict) -> list[tuple[str, str]]:
@@ -148,11 +163,22 @@ def _structured_lines(ext: dict) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = []
     chart = ext.get("tooth_chart")
     if isinstance(chart, dict) and chart:
-        named = (
-            (tooth, _TOOTH_STATE_LABELS.get(state, state) if isinstance(state, str) else state)
-            for tooth, state in sorted(chart.items())
-        )
-        lines.append(("Tooth chart", ", ".join(f"{tooth} {name}" for tooth, name in named)))
+        # One line per chart, so a child's primary teeth are not read as adult ones.
+        # A record can hold both (mixed dentition); a number on neither chart is
+        # still printed, on a line of its own, never dropped.
+        by_chart: dict[str, list[tuple[str, object]]] = {"Adult": [], "Child": [], "Other": []}
+        for tooth, state in chart.items():
+            by_chart[_chart_of(str(tooth))].append((str(tooth), state))
+        for chart_name, teeth in by_chart.items():
+            if not teeth:
+                continue
+            teeth.sort(key=lambda t: (not t[0].isdigit(), int(t[0]) if t[0].isdigit() else 0, t[0]))
+            named = (
+                (tooth, _TOOTH_STATE_LABELS.get(state, state) if isinstance(state, str) else state)
+                for tooth, state in teeth
+            )
+            text = ", ".join(f"{tooth} {name}" for tooth, name in named)
+            lines.append((f"Tooth chart ({chart_name})", text))
     acuity = ext.get("va")
     if isinstance(acuity, dict):
         text = " · ".join(f"{eye.upper()} {acuity[eye]}" for eye in ("od", "os") if _present(acuity.get(eye)))
@@ -326,6 +352,10 @@ def build_consultation_pdf(
     diagnosis = (encounter.diagnosis or "").strip()
     if diagnosis:
         story += [section_title(doc, "Diagnosis"), Paragraph(f"<b>{esc(diagnosis)}</b>", _FORM_CELL)]
+
+    treatment = (encounter.treatment or "").strip()
+    if treatment:
+        story += [section_title(doc, "Treatment"), _paragraph(treatment)]
 
     if prescription is not None and prescription.items:
         currency = config.currency.value if config is not None and config.currency else ""

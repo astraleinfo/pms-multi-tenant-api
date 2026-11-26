@@ -1,13 +1,16 @@
 """Import every model so `Base.metadata` is complete for Alembic and the guard."""
 
 from app.models.clinical import (  # noqa: F401
+    AnalyteOption,
     Appointment,
+    ComplaintOption,
     Encounter,
     FollowUpCall,
     LabAttachment,
     LabOrder,
     Patient,
     PatientNote,
+    PatientReportFile,
     Prescription,
     PrescriptionItem,
     QueueEntry,
@@ -45,10 +48,11 @@ from app.models.tenancy import (  # noqa: F401
 
 __all__ = [
     "Appointment", "AuditEvent", "AuthToken", "ClinicalType",
-    "ConsentForm", "ConsentFormVersion", "Encounter", "FieldDefinition", "FollowUpCall",
+    "AnalyteOption", "ComplaintOption", "ConsentForm", "ConsentFormVersion", "Encounter",
+    "FieldDefinition", "FollowUpCall",
     "InventoryBatch", "InventoryItem", "InventoryTransaction", "Invoice", "InvoiceLineItem",
     "LabAttachment", "LabOrder", "LabTest", "LoginAttempt", "MedicineSuggestion", "Message",
-    "MessagingConfig", "Patient", "PatientConsent", "PatientNote", "Payment",
+    "MessagingConfig", "Patient", "PatientConsent", "PatientNote", "PatientReportFile", "Payment",
     "PlatformUser", "Prescription", "PrescriptionItem", "QueueEntry", "RefreshToken",
     "ServicePrice", "SubscriptionInvoice", "SupportRequest", "Tenant",
     "TenantConfig", "User",

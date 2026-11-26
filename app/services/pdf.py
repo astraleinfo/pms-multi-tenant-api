@@ -751,13 +751,14 @@ def _display(value: object) -> str:
         return str(value)
 
 
-def _data_table(rows: list[list], widths: list[float]) -> Table:
-    """Hairline rows under a quiet header — a ledger, not a spreadsheet."""
-    table = Table(rows, colWidths=widths, repeatRows=1)
+def _data_table(rows: list[list], widths: list[float], *, header: bool = True) -> Table:
+    """Hairline rows under a quiet header — a ledger, not a spreadsheet.
+    `header=False` for a list whose columns need no naming: every row is a row."""
+    table = Table(rows, colWidths=widths, repeatRows=1 if header else 0)
     table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), _HEADER_BG),
-        ("LINEBELOW", (0, 0), (-1, 0), 0.75, _LINE),
-        ("LINEBELOW", (0, 1), (-1, -1), 0.4, _LINE),
+        *([("BACKGROUND", (0, 0), (-1, 0), _HEADER_BG), ("LINEBELOW", (0, 0), (-1, 0), 0.75, _LINE)]
+          if header else []),
+        ("LINEBELOW", (0, 1 if header else 0), (-1, -1), 0.4, _LINE),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
         ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -844,6 +845,7 @@ def build_patient_record_pdf(
     tz: str | None,
     printed_by: str,
     notes: list | None = None,
+    medical_history: list[tuple[str, str]] | None = None,
 ) -> bytes:
     """One patient's file as it stands today — who they are, what this clinic
     knows about them, and what has happened since they registered.
@@ -916,6 +918,17 @@ def build_patient_record_pdf(
         ("LINEBELOW", (0, 0), (-1, -2), 0.4, _LINE),
     ]))
     story.append(grid)
+
+    # --- medical history: each registration question and its answer ---------------
+    # `None` for a clinic whose registration form does not ask them: no section.
+    if medical_history:
+        story.extend(_section("Medical history"))
+        # No "Question / Answer" header: the left column is plainly the question.
+        rows = [
+            [Paragraph(esc(q), _TD), Paragraph(esc(a), _TD_BOLD if a.startswith("Yes") else _TD)]
+            for q, a in medical_history
+        ]
+        story.append(_data_table(rows, [doc.width * w for w in (0.5, 0.5)], header=False))
 
     # --- upcoming -----------------------------------------------------------------
     if appointments:

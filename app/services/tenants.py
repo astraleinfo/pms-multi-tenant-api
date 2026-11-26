@@ -252,7 +252,9 @@ async def effective_schema(
 # fields a clinic added, so they are allowed through `clinical_ext` by name.
 # Anything not listed here and not in the resolved schema is dropped.
 STRUCTURED_EXAM_KEYS: dict[str, dict[str, type]] = {
-    "dental": {"tooth_chart": dict, "procedures": list},
+    # `report_files`: the new test report uploaded for each flagged result, which a
+    # dental consultation needs before it can be signed — see `_clean_report_files`.
+    "dental": {"tooth_chart": dict, "procedures": list, "report_files": list},
     "ophthalmology": {"refraction": dict, "va": dict},
     "dermatology": {"lesion_sites": list, "treatments": list},
 }
@@ -295,11 +297,37 @@ def validate_dynamic_values(
     if entity == FieldEntity.ENCOUNTER and clinical_type:
         for key, expected in STRUCTURED_EXAM_KEYS.get(clinical_type, {}).items():
             if key in values and isinstance(values[key], expected):
-                cleaned[key] = _sanitise_structured(values[key])
+                cleaned[key] = (
+                    _clean_report_files(values[key]) if key == "report_files"
+                    else _sanitise_structured(values[key])
+                )
 
     if problems:
         raise ValidationFailed("Some fields need attention.", details={"fields": problems})
     return cleaned
+
+
+def _clean_report_files(raw: list) -> list[dict[str, str]]:
+    """The reports a consultation points at, one per flagged analyte: which analyte,
+    and which filed report (`file_id`, with its name for display). Anything that is
+    not an analyte with a well-formed file id is dropped; whether the file exists is
+    checked where it matters, when the consultation is signed."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw[:50]:
+        if not isinstance(item, dict):
+            continue
+        analyte = str(item.get("analyte") or "").strip()[:120]
+        try:
+            file_id = str(uuid.UUID(str(item.get("file_id") or "")))
+        except ValueError:
+            continue
+        if not analyte or analyte.lower() in seen:
+            continue
+        seen.add(analyte.lower())
+        filename = str(item.get("filename") or "")[:200]
+        out.append({"analyte": analyte, "file_id": file_id, "filename": filename})
+    return out
 
 
 def _sanitise_structured(value: Any, depth: int = 0) -> Any:

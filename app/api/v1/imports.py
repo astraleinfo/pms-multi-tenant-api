@@ -70,7 +70,8 @@ async def _columns(session: AsyncSession, clinic: Tenant, kind: Kind):
     if kind == "users":
         return import_service.USER_COLUMNS, []
     schema = await tenant_service.effective_schema(session, clinic, FieldEntity.PATIENT)
-    return import_service.patient_columns(schema), schema
+    columns = import_service.patient_columns(schema, dental=import_service.is_dental(clinic))
+    return columns, schema
 
 
 @router.get("/{kind}/template")
@@ -152,5 +153,9 @@ async def run_import(
 async def _create_patients(session, clinic: Tenant, results) -> int:
     today = datetime.now(zone(clinic.timezone)).date()
     for r in results:
-        await patient_service.create_patient(session, clinic, PatientIn(**r.data), today=today)
+        data = dict(r.data)
+        registered_at = data.pop("registered_at", None)  # blank in the sheet: the import day
+        await patient_service.create_patient(
+            session, clinic, PatientIn(**data), today=registered_at or today
+        )
     return len(results)

@@ -11,14 +11,15 @@ import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Conflict, NotFound
+from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.models.clinical import (
     Encounter,
     LabOrder,
     Patient,
+    PatientReportFile,
     Prescription,
     PrescriptionItem,
     QueueEntry,
@@ -33,7 +34,7 @@ from app.schemas.clinical import (
     PrescriptionItemIn,
     PrescriptionReplaceIn,
 )
-from app.services import paging
+from app.services import lab_flags, paging
 from app.services import tenants as tenant_service
 
 
@@ -133,6 +134,67 @@ async def _close_queue_entry(session: AsyncSession, encounter: Encounter) -> Non
         entry.completed_at = _now()
 
 
+async def _require_test_reports(
+    session: AsyncSession, tenant: Tenant, patient_id: uuid.UUID, clinical_ext: dict
+) -> None:
+    """A dental consultation for a patient with a High or Low result cannot be signed
+    until a new test report has been uploaded for each of them.
+
+    The doctor treats on the numbers, so a flagged patient who comes back is asked
+    for their latest test; the consultation names the filed report it was uploaded as
+    (`clinical_ext.report_files`). A name is not enough — the file must be there, filed
+    for this patient — so a report removed or never filed does not count. Saving a
+    draft is never held up; only signing is.
+    """
+    if tenant.clinical_type != "dental":
+        return
+    flagged = await lab_flags.flagged_results(session, tenant.id, patient_id)
+    if not flagged:
+        return
+
+    named = {
+        str(r.get("analyte") or "").lower(): str(r.get("file_id") or "")
+        for r in clinical_ext.get("report_files") or []
+        if isinstance(r, dict)
+    }
+    filed = set()
+    if named:
+        wanted = []
+        for file_id in named.values():
+            try:
+                wanted.append(uuid.UUID(file_id))
+            except ValueError:
+                continue
+        filed = {
+            str(i) for i in (
+                await session.execute(
+                    select(PatientReportFile.id).where(
+                        PatientReportFile.tenant_id == tenant.id,
+                        PatientReportFile.patient_id == patient_id,
+                        PatientReportFile.id.in_(wanted),
+                    )
+                )
+            ).scalars()
+        }
+    missing = [f["analyte"] for f in flagged if named.get(f["analyte"].lower()) not in filed]
+    if missing:
+        raise ValidationFailed(
+            "Upload the new test report before signing: " + ", ".join(missing) + ".",
+            details={"missing_reports": missing},
+        )
+
+
+def can_set_date(tenant: Tenant) -> bool:
+    """A doctor may record a consultation on the day it happened, not only on
+    the day it is entered. Dental clinics only."""
+    return tenant.clinical_type == "dental"
+
+
+def _require_not_future(when: date, today: date) -> None:
+    if when > today:
+        raise ValidationFailed("A consultation cannot be dated in the future.")
+
+
 async def create_encounter(
     session: AsyncSession,
     tenant: Tenant,
@@ -141,6 +203,9 @@ async def create_encounter(
     doctor_id: uuid.UUID,
     today: date,
 ) -> Encounter:
+    if payload.date is not None and can_set_date(tenant):
+        _require_not_future(payload.date, today)
+
     patient = (
         await session.execute(
             select(Patient).where(
@@ -171,6 +236,9 @@ async def create_encounter(
         schema, FieldEntity.ENCOUNTER, payload.clinical_ext, clinical_type=tenant.clinical_type
     )
 
+    if payload.sign:
+        await _require_test_reports(session, tenant, patient.id, clinical_ext)
+
     encounter = Encounter(
         tenant_id=tenant.id,
         patient_id=patient.id,
@@ -180,6 +248,7 @@ async def create_encounter(
         chief_complaint=payload.chief_complaint,
         notes=payload.notes,
         diagnosis=payload.diagnosis,
+        treatment=payload.treatment,
         follow_up_days=payload.follow_up_days,
         clinical_ext=clinical_ext,
         status=EncounterStatus.SIGNED if payload.sign else EncounterStatus.DRAFT,
@@ -192,7 +261,9 @@ async def create_encounter(
     await session.refresh(encounter, ["patient"])
 
     if payload.sign:
-        patient.last_visit = encounter.date
+        # Never moves it back: a consultation recorded for last week must not
+        # make the patient's last visit older than one already on the books.
+        patient.last_visit = max(filter(None, (patient.last_visit, encounter.date)))
         await _close_queue_entry(session, encounter)
 
     await session.flush()
@@ -248,13 +319,24 @@ async def _require_unbilled(session: AsyncSession, tenant_id: uuid.UUID, encount
 
 
 async def update_encounter(
-    session: AsyncSession, tenant: Tenant, encounter_id: uuid.UUID, payload: EncounterPatch
+    session: AsyncSession, tenant: Tenant, encounter_id: uuid.UUID, payload: EncounterPatch,
+    *, today: date,
 ) -> Encounter:
     encounter = await get_encounter(session, tenant.id, encounter_id)
     await _require_unbilled(session, tenant.id, encounter)
 
     data = payload.model_dump(exclude_unset=True)
     sign = data.pop("sign", None)
+
+    # `date: null` is "not given", not "no date": the column cannot be empty.
+    new_date = data.pop("date", None)
+    date_changed = False
+    if new_date is not None:
+        if not can_set_date(tenant):
+            raise ValidationFailed("The consultation date cannot be changed for this clinic.")
+        _require_not_future(new_date, today)
+        date_changed = new_date != encounter.date
+        encounter.date = new_date
 
     if data.get("clinical_ext") is not None:
         schema = await tenant_service.effective_schema(session, tenant, FieldEntity.ENCOUNTER)
@@ -270,12 +352,28 @@ async def update_encounter(
 
     # Correcting a signed consultation keeps the signature it already has.
     if sign and encounter.status != EncounterStatus.SIGNED:
+        await _require_test_reports(session, tenant, encounter.patient_id, encounter.clinical_ext or {})
         encounter.status = EncounterStatus.SIGNED
         encounter.signed_at = _now()
         patient = await session.get(Patient, encounter.patient_id)
         if patient is not None:
-            patient.last_visit = encounter.date
+            patient.last_visit = max(filter(None, (patient.last_visit, encounter.date)))
         await _close_queue_entry(session, encounter)
+    elif date_changed and encounter.status == EncounterStatus.SIGNED:
+        # A signed visit moved to another day: the patient's last visit is the
+        # latest signed consultation they now have, which may be a different one.
+        await session.flush()
+        patient = await session.get(Patient, encounter.patient_id)
+        if patient is not None:
+            patient.last_visit = (
+                await session.execute(
+                    select(func.max(Encounter.date)).where(
+                        Encounter.tenant_id == tenant.id,
+                        Encounter.patient_id == encounter.patient_id,
+                        Encounter.status == EncounterStatus.SIGNED,
+                    )
+                )
+            ).scalar_one_or_none()
 
     await session.flush()
     return encounter

@@ -97,6 +97,52 @@ def to_e164(phone: str) -> str:
     return f"+91{phone}" if re.fullmatch(r"\d{10}", phone or "") else phone
 
 
+class FlaggedResultOut(ApiModel):
+    """The latest verified result for one analyte, when it is High or Low."""
+
+    analyte: str
+    value: str
+    unit: str
+    reference: str
+    flag: str
+    #: the test it came from, so it can be ordered again
+    test_code: str
+    test_name: str
+    panel: str
+    date: str
+
+
+class PatientReportFileOut(ApiModel):
+    """A report the patient brought from outside, filed against them."""
+
+    id: str
+    patient_id: str
+    #: the flagged analyte it answers; empty for a general report
+    analyte: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    uploaded_at: str
+    uploaded_by: str | None = None
+
+    @classmethod
+    def of(cls, f, tz: str) -> PatientReportFileOut:
+        return cls(
+            id=str(f.id), patient_id=str(f.patient_id), analyte=f.analyte, filename=f.filename,
+            content_type=f.content_type, size_bytes=f.size_bytes,
+            uploaded_at=stamp(f.uploaded_at, tz) or "",
+            uploaded_by=str(f.uploaded_by) if f.uploaded_by else None,
+        )
+
+
+class PhoneMatchOut(ApiModel):
+    """A patient who already has a mobile number — just enough to name them."""
+
+    id: str
+    full_name: str
+    mrn: str
+
+
 class PatientIn(InputModel):
     """Common fields are typed; everything else is validated against the
     tenant's effective schema (§3.3) and stored in `clinical_ext`."""
@@ -109,6 +155,8 @@ class PatientIn(InputModel):
     address: str | None = Field(default=None, max_length=500)
     blood_group: str | None = Field(default=None, max_length=8)
     allergies: str | None = Field(default=None, max_length=500)
+    #: the day the patient registered; dental clinics only, today or earlier. Blank is today.
+    registered_at: date_t | None = None
     clinical_ext: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("dob")
@@ -135,6 +183,7 @@ class PatientPatch(InputModel):
     address: str | None = Field(default=None, max_length=500)
     blood_group: str | None = Field(default=None, max_length=8)
     allergies: str | None = Field(default=None, max_length=500)
+    registered_at: date_t | None = None
     clinical_ext: dict[str, Any] | None = None
     tags: list[str] | None = Field(default=None, max_length=20)
 
@@ -417,6 +466,7 @@ class EncounterOut(ApiModel):
     chief_complaint: str
     notes: str
     diagnosis: str
+    treatment: str
     follow_up_days: int | None
     clinical_ext: dict[str, Any]
     status: EncounterStatus
@@ -429,7 +479,8 @@ class EncounterOut(ApiModel):
             queue_entry_id=str(e.queue_entry_id) if e.queue_entry_id else None,
             doctor_id=str(e.doctor_id), date=iso_date(e.date) or "",
             chief_complaint=e.chief_complaint, notes=e.notes, diagnosis=e.diagnosis,
-            follow_up_days=e.follow_up_days, clinical_ext=dict(e.clinical_ext or {}), status=e.status,
+            treatment=e.treatment, follow_up_days=e.follow_up_days,
+            clinical_ext=dict(e.clinical_ext or {}), status=e.status,
         )
 
 
@@ -450,15 +501,19 @@ class EncounterIn(InputModel):
     chief_complaint: str = Field(default="", max_length=1000)
     notes: str = Field(default="", max_length=20_000)
     diagnosis: str = Field(default="", max_length=1000)
+    treatment: str = Field(default="", max_length=20_000)
     follow_up_days: int | None = Field(default=None, ge=0, le=3650)
     clinical_ext: dict[str, Any] = Field(default_factory=dict)
     sign: bool = False
 
 
 class EncounterPatch(InputModel):
+    #: the day the consultation took place; dental clinics only, never in the future
+    date: date_t | None = None
     chief_complaint: str | None = Field(default=None, max_length=1000)
     notes: str | None = Field(default=None, max_length=20_000)
     diagnosis: str | None = Field(default=None, max_length=1000)
+    treatment: str | None = Field(default=None, max_length=20_000)
     follow_up_days: int | None = Field(default=None, ge=0, le=3650)
     clinical_ext: dict[str, Any] | None = None
     sign: bool | None = None

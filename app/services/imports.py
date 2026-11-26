@@ -41,6 +41,7 @@ from app.models.enums import FieldEntity, FieldType, Sex
 from app.models.identity import User
 from app.models.tenancy import FieldDefinition, Tenant
 from app.schemas.clinical import PatientIn
+from app.schemas.common import zone
 from app.services import tenants as tenant_service
 
 log = logging.getLogger("pms.imports")
@@ -77,6 +78,9 @@ class Column:
     options: tuple[str, ...] = ()
     #: for a custom field, the definition it is validated against
     definition: FieldDefinition | None = None
+    #: other headers that mean this column, so a sheet downloaded before a
+    #: rename still reads
+    aliases: tuple[str, ...] = ()
 
 
 USER_COLUMNS: tuple[Column, ...] = (
@@ -103,10 +107,57 @@ _PATIENT_CORE: tuple[Column, ...] = (
 )
 
 
-def patient_columns(schema: list[FieldDefinition]) -> tuple[Column, ...]:
+#: The dental clinics' sheet. A clinic moving its old patients over has the date
+#: each one first registered, and the register should carry it — otherwise every
+#: imported patient reads as registered on the day of the import. Name, age, sex,
+#: phone and registration date are all required there, and the registration date
+#: sits straight after Email.
+#:
+#: The age column is the `dob` field underneath. A whole number is an age, and the
+#: date of birth is worked out from it (the same day and month, that many years
+#: back — an estimate, as it is on the registration form); a date is read as the
+#: date of birth, so a sheet that already holds birthdays still imports.
+_DENTAL_CORE: tuple[Column, ...] = (
+    Column("full_name", "Full name", True, "", "Anita Sharma"),
+    Column(
+        "dob", "Age", True,
+        "The patient's age in years, as a whole number. A date of birth (YYYY-MM-DD) also works.",
+        38, aliases=("Date of birth", "Age / Date of birth"),
+    ),
+    Column("sex", "Sex", True, "female, male or other.", "female", tuple(s.value for s in Sex)),
+    Column("phone", "Phone", True, "A 10-digit mobile number; a +91 in front is fine.", "98450 12345"),
+    Column("email", "Email", False, "", "anita.sharma@example.com"),
+    Column(
+        "registered_at", "Registration date", True,
+        "When the patient first registered at the clinic. YYYY-MM-DD, or a date cell. "
+        "DD/MM/YYYY also works.",
+        "2023-06-12",
+    ),
+    Column("address", "Address", False, "", "14 MG Road, Bengaluru"),
+    Column("blood_group", "Blood group", False, "e.g. O+, AB-", "B+"),
+    Column(
+        "allergies", "Do you have any allergies?", False,
+        "If yes, write what the patient is allergic to (e.g. Penicillin). Blank or No means none.",
+        "Penicillin", aliases=("Allergies", "Known allergies"),
+    ),
+)
+
+#: what an allergies cell says when there are none, on the dental sheet's question
+_NO_ALLERGIES = {"no", "n", "none", "nil", "nkda", "no known allergies", "none recorded"}
+
+#: the column that carries a back-dated registration, wherever a sheet has it
+REGISTRATION_KEY = "registered_at"
+
+
+def is_dental(clinic: Tenant) -> bool:
+    return clinic.clinical_type == "dental"
+
+
+def patient_columns(schema: list[FieldDefinition], *, dental: bool = False) -> tuple[Column, ...]:
     """The built-in patient fields, then this clinic's own — each with the rule
-    the form applies to it."""
-    built_in = {c.key for c in _PATIENT_CORE}
+    the form applies to it. Dental clinics get their own built-in set."""
+    core = _DENTAL_CORE if dental else _PATIENT_CORE
+    built_in = {c.key for c in core}
     extra = []
     for d in sorted(schema, key=lambda d: d.order):
         if d.field_key in built_in:
@@ -125,7 +176,7 @@ def patient_columns(schema: list[FieldDefinition]) -> tuple[Column, ...]:
         if kind == FieldType.BOOLEAN:
             options = ("yes", "no")
         extra.append(Column(d.field_key, d.label, bool(d.required), help_text, "", options, d))
-    return _PATIENT_CORE + tuple(extra)
+    return core + tuple(extra)
 
 
 # --- the sample sheet ----------------------------------------------------------------
@@ -258,6 +309,8 @@ def read_rows(
     for column in columns:
         lookup[_normalise(column.label)] = column
         lookup[_normalise(column.key)] = column
+        for alias in column.aliases:
+            lookup[_normalise(alias)] = column
     index: dict[int, Column] = {}
     for i, header in enumerate(grid[0]):
         column = lookup.get(_normalise(header))
@@ -313,6 +366,44 @@ def _text(value: Any) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value).strip()
+
+
+MAX_AGE = 120
+
+
+def dob_from_age(age: int, today: date) -> date:
+    """The estimated date of birth of someone `age` years old on `today`: the same
+    day and month, that many years back (29 February becomes the 28th in a year
+    without one). The age typed in is the age that comes back."""
+    year = today.year - age
+    try:
+        return today.replace(year=year)
+    except ValueError:  # 29 February
+        return today.replace(year=year, day=28)
+
+
+def _age_or_date(value: Any, today: date) -> tuple[date | None, bool]:
+    """A sheet cell that holds an age or a date of birth: (date of birth, was it an age).
+
+    A whole number — a number cell, or digits in a text cell — is an age.
+    Anything else is read as a date and raises `ValueError` if it is not one."""
+    if isinstance(value, bool):
+        raise ValueError("not an age")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        if not number.is_integer():
+            raise ValueError("not a whole age")
+        return _age_to_dob(int(number), today), True
+    text = _text(value)
+    if re.fullmatch(r"\d{1,3}", text):
+        return _age_to_dob(int(text), today), True
+    return _date(value), False
+
+
+def _age_to_dob(age: int, today: date) -> date:
+    if age < 0 or age > MAX_AGE:
+        raise ValueError("not a plausible age")
+    return dob_from_age(age, today)
 
 
 def _date(value: Any) -> date | None:
@@ -449,26 +540,76 @@ async def check_patients(
         ).all()
     }
     extra = [c for c in columns if c.definition is not None]
+    by_key = {c.key: c for c in columns}
+
+    def required(key: str) -> bool:
+        return key in by_key and by_key[key].required
+
     seen: dict[tuple[str, date], int] = {}
     results = []
     for number, values in rows:
         name = _text(values.get("full_name"))
         result = RowResult(row=number, label=name or "(no name)")
 
+        dob_label = by_key["dob"].label
+        clinic_today = datetime.now(zone(tenant.timezone)).date()
+        dob_from_an_age = False
         try:
-            dob = _date(values.get("dob"))
+            if REGISTRATION_KEY in by_key:  # a dental sheet: an age, or a date of birth
+                dob, dob_from_an_age = _age_or_date(values.get("dob"), clinic_today)
+            else:
+                dob = _date(values.get("dob"))
         except ValueError:
             dob = None
-            result.errors.append(f"Date of birth '{_text(values.get('dob'))}' is not a date.")
+            shown = _text(values.get("dob"))
+            result.errors.append(
+                f"{dob_label} '{shown}' is not a whole number of years (0–{MAX_AGE}) or a date."
+                if REGISTRATION_KEY in by_key else f"{dob_label} '{shown}' is not a date."
+            )
         else:
             if dob is None:
-                result.errors.append("Date of birth is required.")
+                result.errors.append(f"{dob_label} is required.")
+
+        registered_at: date | None = None
+        if REGISTRATION_KEY in by_key:
+            try:
+                registered_at = _date(values.get(REGISTRATION_KEY))
+            except ValueError:
+                result.errors.append(
+                    f"Registration date '{_text(values.get(REGISTRATION_KEY))}' is not a date."
+                )
+            else:
+                if registered_at is None:
+                    if required(REGISTRATION_KEY):
+                        result.errors.append("Registration date is required.")
+                elif registered_at > clinic_today:
+                    result.errors.append("Registration date cannot be in the future.")
+                elif dob is not None and not dob_from_an_age and registered_at < dob:
+                    # Not for a date worked out from an age: that is only an estimate
+                    # of the year, and a baby's would put the birth after the first visit.
+                    result.errors.append("Registration date is before the date of birth.")
+
+        # Where the sheet marks them required (dental), a blank is a row error
+        # instead of a quiet default ("other", no phone).
+        if required("sex") and _blank(values.get("sex")):
+            result.errors.append("Sex is required.")
+        if required("phone") and _blank(values.get("phone")):
+            result.errors.append("Phone is required.")
 
         sex = _text(values.get("sex")).lower() or Sex.OTHER.value
         if sex in {"f"}:
             sex = "female"
         elif sex in {"m"}:
             sex = "male"
+
+        allergies = _text(values.get("allergies")) or None
+        if REGISTRATION_KEY in by_key and allergies:  # the dental sheet asks it as a question
+            if allergies.lower() in _NO_ALLERGIES:
+                allergies = None
+            elif allergies.lower() in {"yes", "y"}:
+                result.errors.append(
+                    f"{by_key['allergies'].label} — write what the patient is allergic to, not just Yes."
+                )
 
         payload = {
             "full_name": name,
@@ -478,7 +619,7 @@ async def check_patients(
             "email": _text(values.get("email")) or None,
             "address": _text(values.get("address")) or None,
             "blood_group": _text(values.get("blood_group")) or None,
-            "allergies": _text(values.get("allergies")) or None,
+            "allergies": allergies,
             "clinical_ext": {
                 c.key: v for c in extra if (v := _dynamic_value(c, values.get(c.key))) is not None
             },
@@ -507,7 +648,9 @@ async def check_patients(
                 result.errors.append(f"The same patient is also on row {seen[key]}.")
             seen.setdefault(key, number)
 
-        result.data = payload
+        #: kept out of the payload above: PatientIn is the public form's shape, and
+        #: a registration date there would let anyone back-date themselves
+        result.data = payload | {"registered_at": registered_at}
         results.append(result)
     return results
 

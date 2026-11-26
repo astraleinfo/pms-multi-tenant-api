@@ -65,6 +65,14 @@ def object_key(*, tenant_id: uuid.UUID, order_id: uuid.UUID, attachment_id: uuid
     return f"{prefix}/{path}" if prefix else path
 
 
+def report_object_key(*, tenant_id: uuid.UUID, patient_id: uuid.UUID, file_id: uuid.UUID) -> str:
+    """Where one outside report lives in the bucket — tenant first, every part a
+    UUID the server minted, like a lab attachment's."""
+    prefix = settings.s3_prefix.strip("/")
+    path = f"tenants/{tenant_id}/patients/{patient_id}/reports/{file_id}"
+    return f"{prefix}/{path}" if prefix else path
+
+
 def logo_object_key(*, tenant_id: uuid.UUID) -> str:
     """Where one clinic's logo lives in the bucket.
 
