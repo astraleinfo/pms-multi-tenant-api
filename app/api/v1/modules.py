@@ -630,11 +630,14 @@ async def create_invoice(
     payload: InvoiceIn,
     ctx: TenantContext = Depends(require_permission(Permission.BILLING_WRITE)),
 ) -> InvoiceOut:
-    invoice = await billing_service.create_invoice(ctx.session, ctx.tenant_id, payload, today=ctx.today)
+    invoice = await billing_service.create_invoice(
+        ctx.session, ctx.tenant_id, payload, today=ctx.today, clinical_type=ctx.tenant.clinical_type
+    )
     await audit.record(
         ctx.session, action="invoice.create", tenant_id=ctx.tenant_id, actor_kind=ctx.actor_kind,
         actor_id=ctx.actor_id, actor_label=ctx.principal.label, entity="invoice",
-        entity_id=str(invoice.id), meta={"number": invoice.number},
+        entity_id=str(invoice.id),
+        meta={"number": invoice.number} | ({"discount": float(invoice.discount)} if invoice.discount else {}),
     )
     return InvoiceOut.of(invoice, ctx.tz, billing_service.totals_for(invoice))
 

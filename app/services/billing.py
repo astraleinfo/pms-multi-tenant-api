@@ -14,7 +14,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Conflict, NotFound
+from app.core.errors import Conflict, NotFound, ValidationFailed
 from app.models.clinical import Encounter, LabOrder, Patient, Prescription, PrescriptionItem
 from app.models.enums import (
     DEPARTMENT_OF_SOURCE,
@@ -43,18 +43,29 @@ def _now() -> datetime:
 
 
 def totals_for(invoice: Invoice) -> dict[str, float]:
+    """What an invoice is worth and what is owed on it — the one answer every screen,
+    PDF and email reads.
+
+    `discount` comes off the lines-plus-tax figure and never takes it below nothing,
+    so a discount larger than the bill (it can be entered no larger, but lines are
+    what they are) leaves a total of zero, not a negative one. `total` is what the
+    patient pays; `gross` is what it was before the discount.
+    """
     subtotal = Decimal("0")
     tax = Decimal("0")
     for line in invoice.line_items:
         line_total = _money(Decimal(line.qty) * Decimal(line.unit_price))
         subtotal += line_total
         tax += _money(line_total * Decimal(line.tax_pct) / Decimal(100))
-    total = _money(subtotal + tax)
+    gross = _money(subtotal + tax)
+    discount = min(_money(invoice.discount or 0), gross)
+    total = gross - discount
     paid = _money(sum((Decimal(p.amount) for p in invoice.payments), Decimal("0")))
     balance = total - paid
     return {
         "subtotal": float(_money(subtotal)),
         "tax": float(_money(tax)),
+        "discount": float(discount),
         "total": float(total),
         "paid": float(paid),
         "balance": float(balance if balance > 0 else Decimal("0")),
@@ -78,11 +89,13 @@ def status_after_payment(invoice: Invoice) -> InvoiceStatus:
 #: `totals_for`, which stays the one answer a client is ever shown.
 def _billed_sql():
     line = InvoiceLineItem.qty * InvoiceLineItem.unit_price
-    return (
+    gross = (
         select(func.coalesce(func.sum(line + line * InvoiceLineItem.tax_pct / 100), 0))
         .where(InvoiceLineItem.invoice_id == Invoice.id)
         .scalar_subquery()
     )
+    # less the discount, and never below nothing — the same rule as `totals_for`
+    return func.greatest(gross - Invoice.discount, 0)
 
 
 def _paid_sql():
@@ -206,8 +219,32 @@ async def doctor_for(session: AsyncSession, tenant_id: uuid.UUID, invoice: Invoi
     ).scalar_one_or_none()
 
 
+def _check_discount(payload: InvoiceIn, clinical_type: str | None) -> Decimal:
+    """The discount a new bill is raised with, or zero.
+
+    Dental clinics can discount a bill; any other clinic's request to is refused
+    rather than quietly dropped. It can be no more than the bill — lines plus tax —
+    so nobody is ever owed money by a patient's own invoice."""
+    discount = _money(payload.discount or 0)
+    if discount <= 0:
+        return Decimal("0.00")
+    if clinical_type != "dental":
+        raise ValidationFailed("A discount cannot be given on this clinic's bills.")
+    gross = Decimal("0")
+    for line in payload.line_items:
+        line_total = _money(Decimal(line.qty) * Decimal(str(line.unit_price)))
+        gross += line_total + _money(line_total * Decimal(str(line.tax_pct)) / Decimal(100))
+    if discount > _money(gross):
+        raise ValidationFailed(
+            f"The discount cannot be more than the bill ({_money(gross):.2f}).",
+            details={"bill": float(_money(gross))},
+        )
+    return discount
+
+
 async def create_invoice(
-    session: AsyncSession, tenant_id: uuid.UUID, payload: InvoiceIn, *, today: date
+    session: AsyncSession, tenant_id: uuid.UUID, payload: InvoiceIn, *, today: date,
+    clinical_type: str | None = None,
 ) -> Invoice:
     patient = (
         await session.execute(
@@ -243,6 +280,8 @@ async def create_invoice(
         ref_ids={uuid.UUID(line.ref_id) for line in payload.line_items if line.ref_id},
     )
 
+    discount = _check_discount(payload, clinical_type)
+
     config = await tenant_service.get_config(session, tenant_id)
     number = await tenant_service.next_invoice_number(session, tenant_id)
 
@@ -250,6 +289,7 @@ async def create_invoice(
         tenant_id=tenant_id,
         patient_id=patient.id,
         encounter_id=encounter_id,
+        discount=discount,
         number=number,
         status=InvoiceStatus.ISSUED if payload.issue else InvoiceStatus.DRAFT,
         department=payload.department or department_for(payload.line_items),

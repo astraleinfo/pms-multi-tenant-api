@@ -169,6 +169,7 @@ class Invoice(Base, TenantScoped, TimestampMixin):
     __tablename__ = "invoices"
     __extra_table_args__ = (
         UniqueConstraint("tenant_id", "number", name="uq_invoice_tenant_number"),
+        CheckConstraint("discount >= 0", name="ck_invoice_discount"),
         Index("ix_invoices_tenant_status", "tenant_id", "status"),
         Index("ix_invoices_tenant_department", "tenant_id", "department"),
     )
@@ -193,6 +194,12 @@ class Invoice(Base, TenantScoped, TimestampMixin):
     )
     issued_at: Mapped[date_t] = mapped_column(Date, nullable=False)
     due_at: Mapped[date_t] = mapped_column(Date, nullable=False)
+    #: An amount taken off what the patient owes, entered when the bill was raised
+    #: (dental clinics). It comes off the bill's total — lines plus tax — and can
+    #: never be more than that. Zero is no discount.
+    discount: Mapped[Decimal] = mapped_column(
+        Numeric(12, 2), nullable=False, default=Decimal("0"), server_default="0"
+    )
     voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: The last time this invoice was emailed to the patient, and where to —
     #: kept on the row so the screen can say "last sent". Every attempt, sent

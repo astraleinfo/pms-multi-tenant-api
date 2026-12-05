@@ -255,9 +255,15 @@ def build_invoice_pdf(
     story.append(Spacer(1, 10))
 
     # --- totals: the last row is what is still owed, filled in the clinic's colour
+    discount = totals.get("discount", 0) or 0
     total_rows = [
         [Paragraph("Subtotal", _BODY), Paragraph(money(totals["subtotal"], currency), _RIGHT)],
         [Paragraph("Tax", _BODY), Paragraph(money(totals["tax"], currency), _RIGHT)],
+        # only on a bill that has one: nobody else's invoice grows a row
+        *(
+            [[Paragraph("Discount", _BODY), Paragraph("− " + money(discount, currency), _RIGHT)]]
+            if discount else []
+        ),
         [Paragraph("Total", _TOTAL_LABEL), Paragraph(money(totals["total"], currency), _TOTAL)],
         [Paragraph("Paid", _BODY), Paragraph(money(totals["paid"], currency), _RIGHT)],
         # a void invoice owes nothing: the headline row says so instead of repeating what it would have been
@@ -269,12 +275,13 @@ def build_invoice_pdf(
         ],
     ]
     totals_table = Table(total_rows, colWidths=[doc.width * 0.2, doc.width * 0.22])
+    last = len(total_rows) - 1  # the headline row: balance due
     totals_table.setStyle(TableStyle([
-        ("LINEABOVE", (0, 2), (-1, 2), 0.75, theme.strip),
-        ("BACKGROUND", (0, 4), (-1, 4), theme.accent),
+        ("LINEABOVE", (0, last - 2), (-1, last - 2), 0.75, theme.strip),
+        ("BACKGROUND", (0, last), (-1, last), theme.accent),
         ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
         ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 4), (-1, 4), 6), ("BOTTOMPADDING", (0, 4), (-1, 4), 6),
+        ("TOPPADDING", (0, last), (-1, last), 6), ("BOTTOMPADDING", (0, last), (-1, last), 6),
     ]))
     story.append(_plain(
         Table([["", totals_table]], colWidths=[doc.width * 0.58, doc.width * 0.42]),

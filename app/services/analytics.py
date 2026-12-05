@@ -432,6 +432,11 @@ async def _billing(session: AsyncSession, tenant_id: uuid.UUID) -> dict:
         .join(Invoice, Invoice.id == InvoiceLineItem.invoice_id)
         .where(InvoiceLineItem.tenant_id == tenant_id, BILLABLE),
     )
+    # what was billed is net of what was discounted off the bills
+    billed -= await _scalar(
+        session,
+        select(func.coalesce(func.sum(Invoice.discount), 0)).where(Invoice.tenant_id == tenant_id, BILLABLE),
+    )
     paid = await _scalar(
         session,
         select(func.coalesce(func.sum(Payment.amount), 0))

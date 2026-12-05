@@ -265,6 +265,8 @@ class PaymentOut(ApiModel):
 class InvoiceTotalsOut(ApiModel):
     subtotal: float
     tax: float
+    #: taken off the lines-plus-tax figure; zero for a bill with no discount
+    discount: float = 0
     total: float
     paid: float
     balance: float
@@ -362,6 +364,8 @@ class InvoiceIn(InputModel):
     department: BillingDepartment | None = None
     line_items: list[InvoiceLineItemIn] = Field(min_length=1, max_length=100)
     issue: bool = False
+    #: an amount off the bill (dental clinics); never more than the bill
+    discount: float = Field(default=0, ge=0, le=10_000_000)
 
 
 class PaymentIn(InputModel):
